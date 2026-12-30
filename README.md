@@ -1,92 +1,161 @@
 <div align="center">
-  <img src="src/AnyHub/assets/logo.png" width="96" height="96" alt="AnyHub Logo" />
-  <h1>ANYHUB</h1>
-  <p><b>AI-Native Universal Wireless Peripheral Hub for Windows</b></p>
-  <p>开源纯净外壳 · 连接任意 AI Agent，零编译热加载你的无线鼠标、键盘与耳机驱动</p>
-
+  <br />
+  <img src="src/AnyHub/assets/logo.png" width="76" height="76" alt="AnyHub" />
+  <h1>AnyHub</h1>
+  <p>一个开源的 Windows 无线外设控制面板</p>
   <p>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-111317?style=flat-square" />
-    <img src="https://img.shields.io/badge/.NET-8.0%20WPF%20%2B%20WebView2-059669?style=flat-square" />
-    <img src="https://img.shields.io/badge/Protocol-MCP%202024--11--05%20%7C%20OpenAI%20Tools-0284c7?style=flat-square" />
-    <img src="https://img.shields.io/badge/License-MIT-545b69?style=flat-square" />
+    <a href="#下载">下载</a> &nbsp;·&nbsp;
+    <a href="#工作方式">工作方式</a> &nbsp;·&nbsp;
+    <a href="#接入-agent">接入 Agent</a> &nbsp;·&nbsp;
+    <a href="#驱动格式">驱动格式</a> &nbsp;·&nbsp;
+    <a href="#构建">构建</a>
   </p>
+  <br />
 </div>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
+    <img src="docs/screenshots/overview-light.png" width="100%" alt="AnyHub 设备总览" />
+  </picture>
+</p>
 
-## 为什么做 AnyHub？
+<br />
 
-桌面上每个无线外设（鼠标、机械键盘、2.4G 耳机）都要装一套臃肿的厂商软件，甚至很多高性价比外设根本不提供电量显示驱动。
+桌上的无线鼠标、键盘和耳机往往来自不同厂商，要么各自挂一个常驻后台的驱动，要么干脆不提供电量显示。
 
-**AnyHub 的核心理念很简单：只开源一个极简、现代、高帧率的通用桌面外壳，把「写驱动」这件事交给你的 AI Agent。**
+**AnyHub** 只保留控制面板和底层硬件通信。仓库里不内置任何具体型号的设备代码——连上你平时在用的 AI 工具，让它扫描本机 USB/HID 接口并写一份 JSON 放进驱动目录，设备就会直接出现在界面里。
 
-- **零写死设备（Pure Shell）**：代码仓库不包含任何绑定个人的设备型号或私有协议。
-- **首屏 AI 接入引导**：首次打开且未安装任何设备时，第一屏直接引导你连接 **Antigravity / Claude Code / Codex CLI / WorkBuddy / Cursor / Windsurf / DeepSeek**，一键复制首句指令即可让 AI 自动扫描 USB/HID 总线并生成 JSON 驱动。
-- **零编译热加载**：驱动以声明式 JSON 存放在 `%LOCALAPPDATA%\AnyHub\drivers\*.json`。AI 调用 `anyhub_install_driver` 后 **0.5 秒内自动热重载**并切换为设备控制面板，无需重启、无需编译 C#。
-- **硬件级实测工作台**：
-  - **鼠标**：7 分区实时按键点亮 SVG + 微动双击检测（`<70ms`）+ Win32 Raw Input 真实回报率（Hz）实时示波器 + 33B/65B 原始 HID 报文高亮。
-  - **键盘**：98% 全键 Win32 Raw Input 实时矩阵（NKRO 无冲计数 + `<35ms` 连击检测）+ 大小写/小键盘锁定指示 + 有线自动充电检测。
-  - **耳机**：Windows CoreAudio 音量/静音联动 + **60fps 32 段真实左右声道实时频谱** + 左/右声道/声场扫描/低频下潜 Web Audio 测试。
-- **现代桌面体验**：原生 Win11 圆角无边框可自由拉伸窗口、零闪烁几何启动动画、系统托盘常驻 + 桌面迷你悬浮胶囊、USB 热插拔秒级响应、三套独立打磨主题（**极简白 / 极简黑 / 液态玻璃**）。
+<br />
 
----
+## 工作方式
 
-## 下载与安装
+首次打开且尚未添加设备时，界面会停留在引导页。完成一次 Agent 连接并把首屏提示词发过去，AI 探测完接口并写入驱动 JSON 后，窗口会自动切入设备总览，全程不需要重新编译或重启。
 
-前往 [Releases](https://github.com/Daynight2U/AnyHub/releases) 下载对应版本：
+<p align="center">
+  <img src="docs/screenshots/onboarding-light.png" width="100%" alt="首次打开 AI 接入引导" />
+</p>
 
-| 发行版 | 文件名 | 适用场景 |
-| --- | --- | --- |
-| **Windows 安装版** | `AnyHub-v1.0.0-win-x64-Setup.exe` | 推荐日常使用：无需管理员权限，自动创建开始菜单/桌面快捷方式、支持开机自启与系统「已安装的应用」标准卸载 |
-| **免安装便携版** | `AnyHub-v1.0.0-win-x64-portable.zip` | 解压即用，适合 U 盘携带或绿色部署 |
+<br />
 
-> 运行前提：Windows 10 / 11 (x64)，系统需具备 Microsoft Edge WebView2 Runtime（Win11 已自带）。
+## 硬件实测
 
----
+点进任意设备，会按设备类型展开对应的底层监测与交互测试台。
 
-## 2 步接入你的 AI Agent
+#### 鼠标
 
-打开 AnyHub 首屏后，按页面引导完成以下两步：
+<p align="center">
+  <img src="docs/screenshots/bench-mouse.png" width="100%" alt="鼠标实时回报率与微动测试" />
+</p>
 
-### Step 1 · 选择并连接你的 AI 助手
+<p align="center"><sub>HID 电量直读 · 7 分区按键与微动双击检测 · Win32 Raw Input 实时回报率曲线与原始报文高亮</sub></p>
 
-- **Antigravity**：在首屏点击「一键接入」，自动写入 `~/.gemini/config/mcp_config.json`。
-- **Claude Code**：点击复制终端命令并执行：
+<br />
+
+#### 键盘
+
+<p align="center">
+  <img src="docs/screenshots/bench-keyboard.png" width="100%" alt="键盘全键位无冲测试" />
+</p>
+
+<p align="center"><sub>98% 全键位实时触发矩阵 · 无冲与连击检测 · 有线充电自动识别与续航追踪</sub></p>
+
+<br />
+
+#### 耳机
+
+<p align="center">
+  <img src="docs/screenshots/bench-headset.png" width="100%" alt="耳机双声道实时频谱与声场测试" />
+</p>
+
+<p align="center"><sub>Windows CoreAudio 音量联动 · 60fps 左右声道实时频谱 · 左右声道、声场扫描与低频下潜测试</sub></p>
+
+<br />
+
+## 外观
+
+提供三套独立配色的界面风格，可在设置中随时切换，并同步作用于桌面迷你悬浮条。窗口支持自由缩放、系统托盘常驻与 USB 热插拔即时刷新。
+
+<table>
+  <tr>
+    <td align="center" width="33.3%">
+      <a href="docs/screenshots/overview-light.png">
+        <img src="docs/screenshots/overview-light.png" alt="极简白" />
+      </a>
+      <br />
+      <sub>极简白</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <a href="docs/screenshots/overview-dark.png">
+        <img src="docs/screenshots/overview-dark.png" alt="极简黑" />
+      </a>
+      <br />
+      <sub>极简黑</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <a href="docs/screenshots/overview-glass.png">
+        <img src="docs/screenshots/overview-glass.png" alt="液态玻璃" />
+      </a>
+      <br />
+      <sub>液态玻璃</sub>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+## 下载
+
+前往 [Releases](https://github.com/Daynight2U/AnyHub/releases) 获取最新编译包：
+
+| 版本 | 文件 | 说明 |
+| :--- | :--- | :--- |
+| **安装版** | `AnyHub-v1.0.0-win-x64-Setup.exe` | 无需管理员权限，自动创建快捷方式与系统卸载项 |
+| **便携版** | `AnyHub-v1.0.0-win-x64-portable.zip` | 解压即运行，配置与驱动存放在本地用户目录 |
+
+<sub>适用于 Windows 10 / 11 (x64)，依赖系统自带的 Microsoft Edge WebView2 Runtime。</sub>
+
+<br />
+
+## 接入 Agent
+
+AnyHub 内置标准 stdio MCP 服务（`AnyHub.exe --mcp`）与本地 HTTP 接口（`http://127.0.0.1:47832`）。
+
+- **Antigravity / Codex CLI** — 在首屏点击对应卡片的一键写入即可自动配置。
+- **Claude Code** — 在终端执行首屏复制的注册命令：
   ```bash
   claude mcp add anyhub -- "C:\Path\To\AnyHub.exe" --mcp
   ```
-- **Codex CLI**：在首屏点击「一键写入」，自动追加 `[mcp_servers.anyhub]` 至 `~/.codex/config.toml`。
-- **WorkBuddy / Cursor / Windsurf / Cline**：一键复制标准 `mcpServers` JSON 配置。
-- **DeepSeek / 任意 OpenAI-Compatible Agent Harness**：AnyHub 运行时自动在本地 `http://127.0.0.1:47832` 暴露 `/api/openai-tools`、`/api/hid/scan`、`/api/hid/probe-feature`、`/api/hid/probe-io` 与 `/api/drivers`。
+- **WorkBuddy / Cursor / Windsurf / Cline** — 在首屏复制标准 `mcpServers` JSON 粘贴到对应配置中。
+- **DeepSeek 及 OpenAI 兼容客户端** — 直接读取 `GET http://127.0.0.1:47832/api/openai-tools` 获取函数定义。
 
-### Step 2 · 发送首句引导指令给 AI
+已暴露的 6 个硬件工具：
 
-直接点击首屏「一键复制 AI 接入指令」发给你的 AI Agent，AI 会自动调用以下 6 个标准工具完成硬件扫描、安全探测与驱动热加载：
+| 工具名 | 作用 |
+| :--- | :--- |
+| `anyhub_list_hid_devices` | 枚举当前接入的全部 USB/HID 接口与报文长度 |
+| `anyhub_probe_hid_feature` | 发送 Feature Report 并返回原始响应与候选电量字节 |
+| `anyhub_probe_hid_io` | 通过 Output / Input Report 试探读写响应 |
+| `anyhub_list_drivers` | 读取当前已加载的驱动与实时设备状态 |
+| `anyhub_install_driver` | 写入驱动 JSON 并触发界面热重载 |
+| `anyhub_remove_driver` | 按 ID 移除指定外置驱动 |
 
-| MCP 工具名 | 功能说明 |
-| --- | --- |
-| `anyhub_list_hid_devices` | 扫描本机全部 USB/HID 接口（VID/PID、厂商、UsagePage、报文长度） |
-| `anyhub_probe_hid_feature` | 发送 HID Feature Report（`SetFeature` + `GetFeature`）探测电量字节 |
-| `anyhub_probe_hid_io` | 发送 HID Output Report 并带超时读取 Input Report |
-| `anyhub_list_drivers` | 查看当前已安装的 JSON 驱动与实时硬件状态 |
-| `anyhub_install_driver` | 写入并实时热加载驱动 JSON 到 `%LOCALAPPDATA%\AnyHub\drivers\` |
-| `anyhub_remove_driver` | 按 `id` 卸载指定外置驱动 |
+<br />
 
----
+## 驱动格式
 
-## 驱动 JSON 规范
-
-可在 [`examples/drivers/`](examples/drivers) 查看鼠标、耳机、键盘的完整通用模板。最小示例：
+所有外置驱动保存在 `%LOCALAPPDATA%\AnyHub\drivers\*.json`，增删改文件后由引擎自动重载。[`examples/drivers/`](examples/drivers) 目录中提供了鼠标、耳机与键盘的通用模板。
 
 ```json
 {
-  "id": "my-wireless-mouse",
-  "name": "My 2.4G Mouse",
+  "id": "example-wireless-mouse",
+  "name": "Aero M1",
   "category": "mouse",
   "protocol": "hid-feature-poll",
-  "vid": "1234",
-  "wiredPids": ["0001"],
-  "donglePids": ["0002"],
+  "vid": "1A01",
+  "wiredPids": ["2001"],
+  "donglePids": ["2002"],
   "usagePage": "FF00",
   "usage": "0001",
   "reportLength": 33,
@@ -97,24 +166,26 @@
 }
 ```
 
-- `category`：`mouse` | `keyboard` | `headset` | `gamepad` | `other`
-- `protocol`：`hid-feature-poll` | `hid-io-poll` | `presence-only`
-- 支持 `bluetoothKeywords`（自动读取 Windows 蓝牙电量）、`audioKeywords`（耳机 CoreAudio 音量与 60fps 频谱联动）、`endurance`（对 2.4G 固件不上报电量的设备提供续航追踪模型）。
+支持的 `category` 包括 `mouse`、`keyboard`、`headset`、`gamepad`、`other`；`protocol` 支持 `hid-feature-poll`、`hid-io-poll` 与 `presence-only`。对于 2.4G 固件不上报电量的设备，可配合 `wiredAutoCharge`、`bluetoothKeywords`、`audioKeywords` 与 `endurance` 完成有线充电识别、蓝牙直读与续航估算。
 
----
+<br />
 
-## 从源码构建
+## 构建
 
-需要 **.NET 8 SDK (Windows)**：
+需要 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（Windows）：
 
 ```powershell
-# 开发编译运行
+# 运行开发版
 dotnet run --project src\AnyHub\AnyHub.csproj
 
-# 一键打包便携版 ZIP + 原生安装版 Setup EXE（输出到 dist/）
+# 打包便携版 ZIP 与 Windows 安装版 EXE（输出至 dist/）
 .\scripts\build-release.ps1 -Version "1.0.0"
 ```
 
-## License
+<br />
 
-[MIT License](LICENSE)
+---
+
+<p align="center">
+  <sub><a href="LICENSE">MIT License</a> · AnyHub</sub>
+</p>
