@@ -1,0 +1,20 @@
+{
+  "id": "example-wireless-headset",
+  "name": "Example 2.4G Wireless Headset",
+  "category": "headset",
+  "protocol": "presence-only",
+  "vid": "1234",
+  "wiredPids": ["0010"],
+  "donglePids": ["0011"],
+  "wiredAutoCharge": true,
+  "audioKeywords": ["Example Headset", "Wireless Audio"],
+  "bluetoothKeywords": ["Example Headset"],
+  "endurance": {
+    "batteryMah": 1500,
+    "hoursRgbOn": 40,
+    "hoursRgbOff": 90,
+    "chargeHours": 3.0
+  },
+  "notes": "Generic template for wireless headsets with CoreAudio volume/spectrum sync and endurance tracking.",
+  "author": "AnyHub Template"
+}

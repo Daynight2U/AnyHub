@@ -1,0 +1,19 @@
+{
+  "id": "example-tri-mode-keyboard",
+  "name": "Example Tri-Mode 98% Keyboard",
+  "category": "keyboard",
+  "protocol": "presence-only",
+  "vid": "1234",
+  "wiredPids": ["0020"],
+  "donglePids": ["0021"],
+  "wiredAutoCharge": true,
+  "bluetoothKeywords": ["Example Keyboard"],
+  "endurance": {
+    "batteryMah": 4000,
+    "hoursRgbOn": 30,
+    "hoursRgbOff": 180,
+    "chargeHours": 5.0
+  },
+  "notes": "Generic template for tri-mode wireless keyboards with wired auto-charge detection and full-key interactive matrix.",
+  "author": "AnyHub Template"
+}

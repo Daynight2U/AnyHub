@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="minimal">
+<head>
+<meta charset="UTF-8" />
+<title>AnyHub Mini</title>
+<style>
+  :root, html[data-theme="minimal"] {
+    --bg: #f4f5f7;
+    --border: rgba(17, 19, 23, 0.14);
+    --text: #111317;
+    --dim: #6b7280;
+    --good: #059669;
+    --accent: #111317;
+    --low: #dc2626;
+  }
+  html[data-theme="minimal-dark"] {
+    --bg: #111317;
+    --border: rgba(255, 255, 255, 0.13);
+    --text: #f4f4f5;
+    --dim: #9ba1ae;
+    --good: #10b981;
+    --accent: #ffffff;
+    --low: #ef4444;
+  }
+  html[data-theme="liquid-glass"] {
+    --bg: linear-gradient(135deg, #162033, #131a2b);
+    --border: rgba(255, 255, 255, 0.28);
+    --text: #f8fafc;
+    --dim: rgba(226, 232, 240, 0.65);
+    --good: #34d399;
+    --accent: #38bdf8;
+    --low: #fb7185;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+
+  .bar {
+    width: 100%; height: 100%;
+    background: var(--bg); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; gap: 8px; cursor: grab;
+  }
+  .bar:active { cursor: grabbing; }
+
+  .items {
+    display: flex; align-items: center; gap: 10px;
+    flex: 1; overflow: hidden;
+  }
+  .item {
+    display: flex; align-items: center; gap: 5px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px; font-weight: 700; white-space: nowrap;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .dot.good { background: var(--good); }
+  .dot.off { background: var(--dim); opacity: 0.4; }
+  .val.good { color: var(--good); }
+  .val.low { color: var(--low); }
+  .val.dim { color: var(--dim); }
+  .sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; }
+
+  .open-btn {
+    border: 1px solid var(--border); background: transparent; color: var(--text);
+    width: 24px; height: 24px; border-radius: 6px;
+    display: grid; place-items: center; cursor: pointer; font-size: 11px; flex-shrink: 0;
+  }
+  .open-btn:hover { background: var(--border); }
+</style>
+</head>
+<body>
+<div class="bar" id="bar">
+  <div class="items" id="items">
+    <div class="item"><span class="dot good"></span><span class="val dim">ANYHUB · 等待 AI 接入设备...</span></div>
+  </div>
+  <button class="open-btn" onclick="sendAction('showMain')" title="展开 AnyHub">⤢</button>
+</div>
+<script>
+  function sendAction(action) {
+    if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage({ action });
+  }
+  function esc(s) {
+    return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function shortLabel(name) {
+    const clean = String(name || '').trim();
+    const parts = clean.split(/\s+/);
+    if (parts.length >= 2) return parts[parts.length - 1].slice(0, 8);
+    return clean.slice(0, 8);
+  }
+
+  document.getElementById('bar').addEventListener('mousedown', (e) => {
+    if (e.target.closest('button')) return;
+    if (e.button === 0) sendAction('dragMini');
+  });
+  document.getElementById('bar').addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    sendAction('showMain');
+  });
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', (e) => {
+      const s = e.data;
+      if (!s || !Array.isArray(s.Devices)) return;
+      if (s.Settings && ['minimal', 'minimal-dark', 'liquid-glass'].includes(s.Settings.Theme)) {
+        document.documentElement.setAttribute('data-theme', s.Settings.Theme);
+      }
+
+      const host = document.getElementById('items');
+      const list = s.Devices.slice(0, 3);
+      if (list.length === 0) {
+        host.innerHTML = `<div class="item"><span class="dot good"></span><span class="val dim">AnyHub · 点击展开连接 AI 接入设备</span></div>`;
+        return;
+      }
+
+      const lowThresh = s.Settings?.LowBatteryAlertPercent || 20;
+      host.innerHTML = list.map((d, idx) => {
+        const label = esc(shortLabel(d.Name));
+        const chg = !!d.IsCharging || d.ChargingState === 'charging' || d.ChargingState === 'full';
+        const low = d.BatteryPercent != null && d.BatteryPercent <= lowThresh && d.ChargingState === 'discharging';
+        let text = `${label} 离线`;
+        if (d.Connected) {
+          if (d.BatteryPercent != null) text = `${label} ${d.BatteryPercent}%${chg ? '⚡' : ''}`;
+          else if (chg) text = `${label} 充电⚡`;
+          else if (d.HasEnduranceModel) text = `${label} ~${Math.round(d.EstimatedPercent)}%`;
+          else text = `${label} 在线`;
+        }
+        const dotCls = 'dot' + (!d.Connected ? ' off' : (chg ? ' good' : ''));
+        const valCls = 'val' + (!d.Connected ? ' dim' : (chg ? ' good' : (low ? ' low' : '')));
+        return `${idx > 0 ? '<div class="sep"></div>' : ''}<div class="item"><span class="${dotCls}"></span><span class="${valCls}">${text}</span></div>`;
+      }).join('');
+    });
+    sendAction('ready');
+  }
+</script>
+</body>
+</html>

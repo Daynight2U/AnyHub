@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+publish/
+*.user
+*.suo
+*.vs/
+.vs/
+.vscode/
+installer/payload.zip
+*.log
+Thumbs.db
+.DS_Store
