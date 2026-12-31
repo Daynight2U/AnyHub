@@ -18,8 +18,12 @@ public sealed class DriverEngine : IDisposable
     private readonly JsonSerializerOptions _jsonOpts = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     private readonly object _lock = new();
     private List<(DriverProfile Profile, string FilePath)> _loaded = new();
-    private FileSystemWatcher? _watcher;
-    private byte _seq = 1;
+    private readonly FileSystemWatcher? _watcher;
+    private readonly System.Threading.Timer? _reloadTimer;
+    private readonly object _files = new();
+    private bool _disposed;
+    private int _sequence;
+    private byte NextSequence() => (byte)((uint)(Interlocked.Increment(ref _sequence) - 1) % 255 + 1);
 
     public string DriversDirectory => _driversDir;
     public event Action? DriversChanged;
@@ -54,22 +58,32 @@ public sealed class DriverEngine : IDisposable
     [DllImport("setupapi.dll", SetLastError = true)] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr s);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateFile(string n, uint a, uint sh, IntPtr sa, uint dp, uint fl, IntPtr t);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(IntPtr h, byte[] b, uint len, out uint written, ref OVERLAPPED ov);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(IntPtr h, byte[] b, uint len, out uint read, ref OVERLAPPED ov);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern unsafe bool WriteFile(IntPtr h, byte* b, uint len, out uint written, OVERLAPPED* ov);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern unsafe bool ReadFile(IntPtr h, byte* b, uint len, out uint read, OVERLAPPED* ov);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateEvent(IntPtr sa, bool manual, bool init, string? name);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr h, uint ms);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetOverlappedResult(IntPtr h, ref OVERLAPPED ov, out uint transferred, bool wait);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CancelIoEx(IntPtr h, ref OVERLAPPED ov);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern unsafe bool GetOverlappedResult(IntPtr h, OVERLAPPED* ov, out uint transferred, bool wait);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern unsafe bool CancelIoEx(IntPtr h, OVERLAPPED* ov);
 
     public DriverEngine(bool enableWatcher = true)
+        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnyHub", "drivers"), enableWatcher) { }
+
+    internal DriverEngine(string directory, bool enableWatcher)
     {
-        _driversDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnyHub", "drivers");
+        _driversDir = directory;
         Directory.CreateDirectory(_driversDir);
         EnsureSchemaReadme();
-        ReloadAll();
-
         if (enableWatcher)
         {
+            _reloadTimer = new System.Threading.Timer(_ =>
+            {
+                try
+                {
+                    ReloadAll();
+                    DriversChanged?.Invoke();
+                }
+                catch (Exception ex) { System.Diagnostics.Trace.TraceError(ex.ToString()); }
+            });
             _watcher = new FileSystemWatcher(_driversDir, "*.json")
             {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
@@ -80,16 +94,15 @@ public sealed class DriverEngine : IDisposable
             _watcher.Renamed += OnFileChanged;
             _watcher.EnableRaisingEvents = true;
         }
+        ReloadAll();
     }
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        Task.Run(async () =>
+        lock (_files)
         {
-            await Task.Delay(180);
-            ReloadAll();
-            DriversChanged?.Invoke();
-        });
+            if (!_disposed) _reloadTimer?.Change(180, Timeout.Infinite);
+        }
     }
 
     private void EnsureSchemaReadme()
@@ -110,19 +123,46 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
         catch { }
     }
 
+    private static string? Validate(DriverProfile p)
+    {
+        if (string.IsNullOrWhiteSpace(p.Id) || string.IsNullOrWhiteSpace(p.Name))
+            return "驱动 id 和 name 不能为空";
+        if (p.Vid == null || p.WiredPids == null || p.DonglePids == null ||
+            p.BluetoothKeywords == null || p.AudioKeywords == null ||
+            p.ChargingValues == null || p.FullValues == null)
+            return "驱动字段不能为 null";
+        if (p.WiredPids.Concat(p.DonglePids).Concat(p.BluetoothKeywords).Concat(p.AudioKeywords)
+            .Any(string.IsNullOrWhiteSpace)) return "PID 和匹配关键词不能为空";
+        if (p.ReportLength is < 1 or > ushort.MaxValue || p.VerifyOffset < 0 ||
+            p.VerifyOffset >= p.ReportLength) return "无效的报文长度或校验位置";
+        if (p.VerifyOffset.HasValue && !string.IsNullOrWhiteSpace(p.VerifyByteHex) &&
+            !byte.TryParse(p.VerifyByteHex.Replace("0x", "", StringComparison.OrdinalIgnoreCase),
+                NumberStyles.HexNumber, CultureInfo.InvariantCulture, out _)) return "无效的校验字节";
+        return null;
+    }
+
     public void ReloadAll()
+    {
+        lock (_files) LoadFiles();
+    }
+
+    private void LoadFiles()
     {
         var list = new List<(DriverProfile, string)>();
         foreach (string file in Directory.GetFiles(_driversDir, "*.json").OrderBy(x => x))
         {
             try
             {
-                string json = File.ReadAllText(file, Encoding.UTF8);
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                string json = reader.ReadToEnd();
                 var profile = JsonSerializer.Deserialize<DriverProfile>(json, _jsonOpts);
-                if (profile != null && !string.IsNullOrWhiteSpace(profile.Id) && !string.IsNullOrWhiteSpace(profile.Name))
-                    list.Add((profile, file));
+                if (profile == null) continue;
+                if (Validate(profile) is string error)
+                    System.Diagnostics.Trace.TraceWarning($"{file}: {error}");
+                else list.Add((profile, file));
             }
-            catch { }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"{file}: {ex.Message}"); }
         }
         lock (_lock) _loaded = list;
     }
@@ -139,27 +179,38 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
 
     public (bool ok, string message, string filePath) InstallProfile(DriverProfile profile)
     {
-        if (string.IsNullOrWhiteSpace(profile.Id)) return (false, "驱动 id 不能为空", string.Empty);
-        if (string.IsNullOrWhiteSpace(profile.Name)) return (false, "设备名称 name 不能为空", string.Empty);
+        if (Validate(profile) is string error) return (false, error, string.Empty);
 
         string safeId = new string(profile.Id.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
         if (string.IsNullOrWhiteSpace(safeId)) return (false, "驱动 id 只能包含字母、数字、- 和 _", string.Empty);
 
         profile.Id = safeId;
-        string targetPath = Path.Combine(_driversDir, safeId + ".json");
-        File.WriteAllText(targetPath, JsonSerializer.Serialize(profile, _jsonOpts), new UTF8Encoding(false));
-        ReloadAll();
+        string targetPath;
+        lock (_files)
+        {
+            LoadFiles();
+            targetPath = _loaded.FirstOrDefault(x => x.Profile.Id.Equals(safeId, StringComparison.OrdinalIgnoreCase)).FilePath
+                ?? Path.Combine(_driversDir, safeId + ".json");
+            if (_loaded.Any(x => x.FilePath.Equals(targetPath, StringComparison.OrdinalIgnoreCase)
+                && !x.Profile.Id.Equals(safeId, StringComparison.OrdinalIgnoreCase)))
+                return (false, "文件已被其他驱动使用", string.Empty);
+            AtomicFile.Write(targetPath, JsonSerializer.Serialize(profile, _jsonOpts));
+            LoadFiles();
+        }
         DriversChanged?.Invoke();
-        return (true, $"已安装并热加载驱动 '{profile.Name}' ({safeId}.json)", targetPath);
+        return (true, $"已安装并热加载驱动 '{profile.Name}' ({Path.GetFileName(targetPath)})", targetPath);
     }
 
     public bool RemoveProfile(string id)
     {
-        string safeId = new string(id.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
-        string targetPath = Path.Combine(_driversDir, safeId + ".json");
-        if (!File.Exists(targetPath)) return false;
-        File.Delete(targetPath);
-        ReloadAll();
+        lock (_files)
+        {
+            LoadFiles();
+            var matches = _loaded.Where(x => x.Profile.Id.Equals(id, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count != 1) return false;
+            File.Delete(matches[0].FilePath);
+            LoadFiles();
+        }
         DriversChanged?.Invoke();
         return true;
     }
@@ -185,6 +236,21 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
         var now = DateTime.UtcNow;
 
         foreach (var (p, file) in snapshot)
+        {
+            try { results.Add(PollDevice(p, file)); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"{file}: {ex}");
+                results.Add(new ManagedDeviceState
+                {
+                    Id = p.Id, Name = p.Name, Category = p.Category,
+                    SourceFile = Path.GetFileName(file), PollStatus = $"轮询失败: {ex.Message}"
+                });
+            }
+        }
+        return results;
+
+        ManagedDeviceState PollDevice(DriverProfile p, string file)
         {
             if (!memories.TryGetValue(p.Id, out var mem))
             {
@@ -225,7 +291,7 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
                 : null;
 
             AudioEndpointInfo? audioInfo = null;
-            if (p.Category == "headset" || p.AudioKeywords.Count > 0)
+            if (p.AudioKeywords.Count > 0)
             {
                 audioInfo = audioService.GetAudioInfo(p.AudioKeywords);
                 st.HasAudio = true;
@@ -272,7 +338,7 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
                     bool headerOk = true;
                     if (p.VerifyOffset.HasValue && !string.IsNullOrWhiteSpace(p.VerifyByteHex) && p.VerifyOffset.Value < raw.Length)
                     {
-                        byte expected = byte.Parse(p.VerifyByteHex.Replace("0x", ""), NumberStyles.HexNumber);
+                        byte expected = byte.Parse(p.VerifyByteHex.Replace("0x", "", StringComparison.OrdinalIgnoreCase), NumberStyles.HexNumber);
                         headerOk = raw[p.VerifyOffset.Value] == expected;
                     }
                     if (!headerOk) continue;
@@ -322,12 +388,7 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
             }
 
             // 3) Wired auto-charging + endurance tracking model (for non-reporting 2.4G firmware)
-            st.ManualCharging = mem.ManualCharging;
-            if (!gotHidBattery)
-            {
-                st.IsCharging = (p.WiredAutoCharge && anyWired) || mem.ManualCharging;
-                st.ChargingState = st.IsCharging ? "charging" : (st.Connected ? "discharging" : "unknown");
-            }
+            ApplyChargingFallback(st, p, mem);
 
             if (p.Endurance != null)
             {
@@ -381,10 +442,16 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
                     : "已连接";
             }
 
-            results.Add(st);
+            return st;
         }
+    }
 
-        return results;
+    internal static void ApplyChargingFallback(ManagedDeviceState st, DriverProfile p, DeviceRuntimeMemory mem)
+    {
+        st.ManualCharging = mem.ManualCharging;
+        if (st.ChargingState != "unknown") return;
+        st.IsCharging = (p.WiredAutoCharge && st.WiredConnected) || mem.ManualCharging;
+        st.ChargingState = st.IsCharging ? "charging" : (st.Connected ? "discharging" : "unknown");
     }
 
     public HidProbeResult ProbeFeature(string vid, string pid, string usagePage, string usage, string queryHex, int reportLen = 33, int delayMs = 30, string? handshakeHex = null)
@@ -407,14 +474,15 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
 
     private HidProbeResult ProbeFeatureOnPath(string path, string queryHex, int reportLen, int delayMs, string? handshakeHex)
     {
+        if (reportLen is < 1 or > ushort.MaxValue)
+            return new HidProbeResult { Success = false, Message = "无效的 HID 报文长度" };
         IntPtr h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (h == new IntPtr(-1))
             return new HidProbeResult { Success = false, InterfacePath = path, Message = $"无法打开接口 (Win32 err={Marshal.GetLastWin32Error()})" };
 
         try
         {
-            byte seq = _seq++;
-            if (_seq == 0) _seq = 1;
+            byte seq = NextSequence();
 
             if (!string.IsNullOrWhiteSpace(handshakeHex))
             {
@@ -441,45 +509,53 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
 
     private HidProbeResult ProbeIoOnPath(string path, string queryHex, int reportLen, int timeoutMs)
     {
+        if (reportLen is < 1 or > ushort.MaxValue)
+            return new HidProbeResult { Success = false, Message = "无效的 HID 报文长度" };
         IntPtr h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
         if (h == new IntPtr(-1))
             return new HidProbeResult { Success = false, InterfacePath = path, Message = $"无法打开接口 (Win32 err={Marshal.GetLastWin32Error()})" };
 
         try
         {
-            byte seq = _seq++;
-            if (_seq == 0) _seq = 1;
+            byte seq = NextSequence();
             byte[] cmd = BuildPacket(queryHex, reportLen, seq);
 
-            var ovW = new OVERLAPPED { hEvent = CreateEvent(IntPtr.Zero, true, false, null) };
-            uint written = 0;
-            bool wok = WriteFile(h, cmd, (uint)cmd.Length, out written, ref ovW);
-            if (!wok && Marshal.GetLastWin32Error() == 997)
-            {
-                if (WaitForSingleObject(ovW.hEvent, 300) == 0) GetOverlappedResult(h, ref ovW, out written, false);
-                else CancelIoEx(h, ref ovW);
-            }
-            CloseHandle(ovW.hEvent);
+            if (!Transfer(h, cmd, true, 300, out uint written) || written != cmd.Length)
+                return new HidProbeResult { Success = false, InterfacePath = path, SentHex = ToHex(cmd), Message = $"HID 写入失败或超时 ({written}/{cmd.Length}B)" };
 
-            var ovR = new OVERLAPPED { hEvent = CreateEvent(IntPtr.Zero, true, false, null) };
             byte[] resp = new byte[reportLen];
-            uint read = 0;
-            bool rok = ReadFile(h, resp, (uint)resp.Length, out read, ref ovR);
-            if (!rok && Marshal.GetLastWin32Error() == 997)
-            {
-                if (WaitForSingleObject(ovR.hEvent, (uint)Math.Clamp(timeoutMs, 100, 1500)) == 0)
-                    GetOverlappedResult(h, ref ovR, out read, false);
-                else
-                    CancelIoEx(h, ref ovR);
-            }
-            CloseHandle(ovR.hEvent);
-
-            if (read == 0)
-                return new HidProbeResult { Success = false, InterfacePath = path, SentHex = ToHex(cmd), Message = $"已写入 {written}B，但 {timeoutMs}ms 内未收到设备响应" };
+            int timeout = Math.Clamp(timeoutMs, 100, 1500);
+            if (!Transfer(h, resp, false, timeout, out uint read) || read == 0)
+                return new HidProbeResult { Success = false, InterfacePath = path, SentHex = ToHex(cmd), Message = $"已写入 {written}B，读取失败或超时 ({timeout}ms)" };
 
             return BuildSuccessProbe(path, cmd, resp, (int)read);
         }
         finally { CloseHandle(h); }
+    }
+
+    internal static unsafe bool Transfer(IntPtr h, byte[] buffer, bool write, int timeoutMs, out uint count)
+    {
+        count = 0;
+        var ov = new OVERLAPPED { hEvent = CreateEvent(IntPtr.Zero, true, false, null) };
+        if (ov.hEvent == IntPtr.Zero) return false;
+        try
+        {
+            fixed (byte* data = buffer)
+            {
+                bool done = write
+                    ? WriteFile(h, data, (uint)buffer.Length, out count, &ov)
+                    : ReadFile(h, data, (uint)buffer.Length, out count, &ov);
+                const int ErrorIoPending = 997;
+                if (!done && Marshal.GetLastWin32Error() != ErrorIoPending) return false;
+
+                bool timedOut = !done && WaitForSingleObject(ov.hEvent, (uint)timeoutMs) != 0;
+                if (timedOut) CancelIoEx(h, &ov);
+                // Cancellation only requests completion. Keep the event, stack OVERLAPPED
+                // and pinned buffer alive until the kernel has finished using all three.
+                return GetOverlappedResult(h, &ov, out count, true) && !timedOut;
+            }
+        }
+        finally { CloseHandle(ov.hEvent); }
     }
 
     private static HidProbeResult BuildSuccessProbe(string path, byte[] sent, byte[] resp, int len)
@@ -588,5 +664,10 @@ Supported `protocol`: `"hid-feature-poll"` | `"hid-io-poll"` | `"presence-only"`
         return ushort.TryParse(clean, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort v) ? v : (ushort)0;
     }
 
-    public void Dispose() => _watcher?.Dispose();
+    public void Dispose()
+    {
+        lock (_files) _disposed = true;
+        _watcher?.Dispose();
+        _reloadTimer?.Dispose();
+    }
 }

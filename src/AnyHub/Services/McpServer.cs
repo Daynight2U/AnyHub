@@ -68,13 +68,14 @@ public static class McpServer
         return 0;
     }
 
-    private static JsonNode HandleToolCall(JsonNode idNode, JsonObject? paramsObj, HidBusInspector inspector, DriverEngine engine, BluetoothBatteryService bt, AudioService audio)
+    internal static JsonNode HandleToolCall(JsonNode idNode, JsonObject? paramsObj, HidBusInspector inspector, DriverEngine engine, BluetoothBatteryService bt, AudioService audio)
     {
         string toolName = paramsObj?["name"]?.GetValue<string>() ?? string.Empty;
         JsonObject args = paramsObj?["arguments"] as JsonObject ?? new JsonObject();
 
         try
         {
+            if (toolName == "anyhub_list_drivers") engine.ReloadAll();
             object payload = toolName switch
             {
                 "anyhub_list_hid_devices" => new

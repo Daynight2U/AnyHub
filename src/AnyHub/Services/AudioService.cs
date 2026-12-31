@@ -101,6 +101,7 @@ public sealed class AudioService
 
     private static (IMMDevice? device, string name, bool isDefault) FindMatchingEndpoint(IReadOnlyList<string>? keywords)
     {
+        if (keywords == null || keywords.Count == 0) return (null, string.Empty, false);
         var enumeratorType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
         if (enumeratorType == null) return (null, string.Empty, false);
 
@@ -113,14 +114,6 @@ public sealed class AudioService
         {
             defDev.GetId(out defaultId);
             defaultDev = defDev;
-        }
-
-        // If no keywords provided, use Windows default playback endpoint
-        if (keywords == null || keywords.Count == 0)
-        {
-            Marshal.ReleaseComObject(enumerator);
-            if (defaultDev == null) return (null, string.Empty, false);
-            return (defaultDev, GetFriendlyName(defaultDev), true);
         }
 
         IMMDevice? fallbackMatch = null;

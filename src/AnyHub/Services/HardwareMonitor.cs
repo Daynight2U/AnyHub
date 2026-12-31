@@ -16,7 +16,8 @@ public sealed class HardwareMonitor : IDisposable
     private readonly Dictionary<string, DateTime> _chargeStarts = new();
     private readonly HashSet<string> _lowBatteryNotified = new();
 
-    private CancellationTokenSource? _cts;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly PollSignal _refresh = new();
     private Task? _pollTask;
     private DateTime _lastTickUtc = DateTime.UtcNow;
     private DateTime _lastSaveUtc = DateTime.UtcNow;
@@ -43,37 +44,39 @@ public sealed class HardwareMonitor : IDisposable
         _store = store;
         _engine = engine;
         _persisted = _store.Load();
-        _engine.DriversChanged += () =>
-        {
-            AddLog("检测到驱动目录变更，已热重载全部外置驱动");
-            ForceRefresh();
-        };
+        _engine.DriversChanged += OnDriversChanged;
         AddLog("AnyHub 通用外设中枢已就绪");
+    }
+
+    private void OnDriversChanged()
+    {
+        AddLog("检测到驱动目录变更，已热重载全部外置驱动");
+        ForceRefresh();
     }
 
     public void Start()
     {
-        if (_cts != null) return;
-        _cts = new CancellationTokenSource();
-        _pollTask = Task.Run(() => PollLoopAsync(_cts.Token));
+        lock (_lock) _pollTask ??= Task.Run(() => PollLoopAsync(_cts.Token));
     }
 
-    public void ForceRefresh()
-    {
-        Task.Run(() => SnapshotUpdated?.Invoke(PollOnce(forceFullScan: true)));
-    }
+    public void ForceRefresh() => _refresh.Request(full: true);
 
     public void TriggerHotPlugRescan()
     {
-        Task.Run(async () =>
+        _ = RescanAsync(_cts.Token);
+    }
+
+    private async Task RescanAsync(CancellationToken ct)
+    {
+        try
         {
-            AddLog("检测到 USB/HID 热插拔事件，正在快速同步...");
-            SnapshotUpdated?.Invoke(PollOnce(forceFullScan: false));
-            await Task.Delay(350);
-            SnapshotUpdated?.Invoke(PollOnce(forceFullScan: false));
-            await Task.Delay(600);
-            SnapshotUpdated?.Invoke(PollOnce(forceFullScan: true));
-        });
+            _refresh.Request(full: false);
+            await Task.Delay(350, ct).ConfigureAwait(false);
+            _refresh.Request(full: false);
+            await Task.Delay(600, ct).ConfigureAwait(false);
+            ForceRefresh();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     public List<string>? GetAudioKeywordsForDevice(string? deviceId)
@@ -229,18 +232,19 @@ public sealed class HardwareMonitor : IDisposable
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
-        try { SnapshotUpdated?.Invoke(PollOnce(forceFullScan: true)); } catch { }
-
+        bool full = true;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                int delay = Math.Clamp(_persisted.Settings.PollIntervalMs, 400, 5000);
-                await Task.Delay(delay, ct);
-                SnapshotUpdated?.Invoke(PollOnce(forceFullScan: false));
+                var snapshot = PollOnce(full);
+                if (!ct.IsCancellationRequested) SnapshotUpdated?.Invoke(snapshot);
             }
-            catch (OperationCanceledException) { break; }
             catch (Exception ex) { AddLog($"轮询异常: {ex.Message}"); }
+
+            int delay = Math.Clamp(_persisted.Settings.PollIntervalMs, 400, 5000);
+            try { full = await _refresh.WaitAsync(delay, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
         }
     }
 
@@ -271,6 +275,7 @@ public sealed class HardwareMonitor : IDisposable
 
         lock (_lock)
         {
+            _cts.Token.ThrowIfCancellationRequested();
             var devices = _engine.PollAllDevices(
                 _cachedBt, _audio, _persisted.DeviceMemories, _chargeStarts,
                 deltaHours, userActive, caps, num, scr, idleSec);
@@ -349,7 +354,36 @@ public sealed class HardwareMonitor : IDisposable
 
     public void Dispose()
     {
-        _cts?.Cancel();
-        _store.Save(_persisted);
+        _engine.DriversChanged -= OnDriversChanged;
+        _cts.Cancel();
+        lock (_lock) _store.Save(_persisted);
+    }
+}
+
+// A burst needs at most one follow-up poll. A quick request must never downgrade a full scan.
+internal sealed class PollSignal
+{
+    private readonly SemaphoreSlim _pending = new(0, 1);
+    private readonly object _gate = new();
+    private bool _full;
+
+    internal void Request(bool full)
+    {
+        lock (_gate)
+        {
+            _full |= full;
+            if (_pending.CurrentCount == 0) _pending.Release();
+        }
+    }
+
+    internal async Task<bool> WaitAsync(int delay, CancellationToken ct)
+    {
+        if (!await _pending.WaitAsync(delay, ct).ConfigureAwait(false)) return false;
+        lock (_gate)
+        {
+            bool full = _full;
+            _full = false;
+            return full;
+        }
     }
 }

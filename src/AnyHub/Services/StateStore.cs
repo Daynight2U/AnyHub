@@ -46,9 +46,9 @@ public sealed class StateStore
         try
         {
             state.LastUpdatedUtc = DateTime.UtcNow;
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(state, _jsonOptions));
+            AtomicFile.Write(_filePath, JsonSerializer.Serialize(state, _jsonOptions));
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError(ex.ToString()); }
     }
 
     public bool IsAutoStartEnabled()
@@ -79,5 +79,19 @@ public sealed class StateStore
             }
         }
         catch { }
+    }
+}
+
+internal static class AtomicFile
+{
+    internal static void Write(string path, string contents)
+    {
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, contents);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
     }
 }
